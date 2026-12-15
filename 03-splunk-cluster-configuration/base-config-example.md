@@ -13,7 +13,6 @@ Copy-paste lab/baseline runbook for Splunk `9.x` on RHEL and RHEL derivatives. R
 | Search Head 1 | `splnk-sh1` | `192.168.56.21` |
 | Search Head 2 | `splnk-sh2` | `192.168.56.22` |
 | Search Head 3 | `splnk-sh3` | `192.168.56.23` |
-| Search Head 4 | `splnk-sh4` | `192.168.56.24` |
 | Universal Forwarder 1 | `splnk-uf1` | `192.168.56.31` |
 
 - **Admin credentials:** `admin` / `passw0rd`
@@ -98,16 +97,6 @@ EOF
 /opt/splunk/bin/splunk validate cluster-bundle --check-restart -auth admin:passw0rd
 /opt/splunk/bin/splunk show cluster-bundle-status -auth admin:passw0rd
 /opt/splunk/bin/splunk apply cluster-bundle --answer-yes -auth admin:passw0rd
-```
-
-### Decommission an Indexer Peer (Reference)
-
-```bash
-# On the peer being removed
-/opt/splunk/bin/splunk offline --enforce-counts -auth admin:passw0rd
-
-# On splnk-cmng after peer is offline
-/opt/splunk/bin/splunk remove cluster-peers -peers <guid> -auth admin:passw0rd
 ```
 
 ## 4. Search Head Cluster & Deployer (`splnk-sh1`, `splnk-sh2`, `splnk-sh3`)
@@ -232,12 +221,48 @@ Place apps under `/opt/splunk/etc/shcluster/apps/<app-name>/` and push to any ac
 /opt/splunk/bin/splunk apply shcluster-bundle --answer-yes -target https://192.168.56.21:8089 -auth admin:passw0rd
 ```
 
-## 7. Scale SHC: Add or Remove a Member (Reference)
+## References
 
-### Add `splnk-sh4` (`192.168.56.24`)
+### Adding Indexer to Cluster
+
+Run on the new indexer (e.g., `splnk-idx4`):
 
 ```bash
-# On splnk-sh4: license, join indexer cluster as searchhead, init SHC, and restart
+cat <<'EOF' >> /opt/splunk/etc/system/local/web.conf
+[settings]
+startwebserver = 0
+EOF
+
+cat <<'EOF' >> /opt/splunk/etc/system/local/server.conf
+[license]
+manager_uri = https://192.168.56.14:8089
+
+[clustering]
+mode = peer
+manager_uri = https://192.168.56.14:8089
+pass4SymmKey = secret
+
+[replication_port://9887]
+EOF
+
+/opt/splunk/bin/splunk restart
+```
+
+### Removing Indexer from Cluster
+
+```bash
+# 1. On the indexer being removed
+/opt/splunk/bin/splunk offline --enforce-counts -auth admin:passw0rd
+
+# 2. On splnk-cmng after the peer is offline
+/opt/splunk/bin/splunk remove cluster-peers -peers <guid> -auth admin:passw0rd
+```
+
+### Adding SH to Cluster
+
+Run on the new Search Head (`splnk-sh4` | `192.168.56.24`):
+
+```bash
 cat <<'EOF' >> /opt/splunk/etc/system/local/server.conf
 [license]
 manager_uri = https://192.168.56.14:8089
@@ -260,11 +285,11 @@ EOF
 
 /opt/splunk/bin/splunk restart
 
-# Join from splnk-sh4 referencing any existing member
+# Register splnk-sh4 with the active dynamic SHC quorum
 /opt/splunk/bin/splunk add shcluster-member -current_member_uri https://192.168.56.21:8089 -auth admin:passw0rd
 ```
 
-### Remove & Decommission a Member
+### Removing SH from Cluster
 
 ```bash
 # Run on the member being removed (or pass -mgmt_uri https://<ip>:8089 from another member)
