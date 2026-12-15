@@ -215,7 +215,11 @@ EOF
 rm -f /opt/splunkforwarder/etc/system/local/outputs.conf \
       /opt/splunkforwarder/etc/system/local/inputs.conf
 
-/opt/splunkforwarder/bin/splunk set deploy-poll 192.168.56.14:8089 -auth admin:passw0rd
+cat <<'EOF' > /opt/splunkforwarder/etc/system/local/deploymentclient.conf
+[target-broker:deploymentServer]
+targetUri = 192.168.56.14:8089
+EOF
+
 /opt/splunkforwarder/bin/splunk restart
 ```
 
