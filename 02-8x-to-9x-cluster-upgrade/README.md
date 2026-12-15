@@ -1,6 +1,6 @@
 # Splunk Enterprise 8.x to 9.x All-in-One Upgrade Runbook
 
-Complete copy-paste runbook covering every supported **Splunk Enterprise `8.x` → `9.x` upgrade path** (`8.0.x`, `8.1.x`, and `8.2.x` targeting `9.0.x`, `9.1.x`, `9.2.x`, `9.3.x`, or `9.4.x`) across all four deployment tiers on RHEL and RHEL-compatible hosts (**Rocky Linux**, **AlmaLinux**, **Oracle Linux**, **CentOS**, and **Amazon Linux**).
+Copy-paste runbook covering the supported **Splunk Enterprise `8.1.x` and `8.2.x` → `9.x` upgrade paths** across all four deployment tiers on RHEL and RHEL-compatible hosts (**Rocky Linux**, **AlmaLinux**, **Oracle Linux**, **CentOS**, and **Amazon Linux**).
 
 ## 1. Supported Upgrade Paths & Required Hops
 
@@ -8,10 +8,6 @@ Pick the row matching your current `8.x` version and target `9.x` release before
 
 | Starting Version | Target Version | Required Hop Sequence | Target KV Store Engine & Version |
 | :--- | :--- | :--- | :--- |
-| `8.0.x` | `9.0.x` | `8.0.x` → `8.2.x` → `9.0.x` | `wiredTiger` / MongoDB `4.2.x` |
-| `8.0.x` | `9.1.x`–`9.3.x` | `8.0.x` → `8.2.x` → `9.1.x`–`9.3.x` | `wiredTiger` / MongoDB `4.2.x` |
-| `8.0.x` | `9.4.x` | `8.0.x` → `8.2.x` → `9.3.x` → `9.4.x` | `wiredTiger` / MongoDB `7.0.x` |
-| `8.1.x` | `9.0.x` | Direct (`8.1.x` → `9.0.x`) | `wiredTiger` / MongoDB `4.2.x` |
 | `8.1.x` | `9.1.x`–`9.3.x` | `8.1.x` → `8.2.x` → `9.1.x`–`9.3.x` | `wiredTiger` / MongoDB `4.2.x` |
 | `8.1.x` | `9.4.x` | `8.1.x` → `8.2.x` → `9.3.x` → `9.4.x` | `wiredTiger` / MongoDB `7.0.x` |
 | `8.2.x` | `9.0.x`–`9.3.x` | Direct (`8.2.x` → `9.0.x`–`9.3.x`) | `wiredTiger` / MongoDB `4.2.x` |
@@ -81,7 +77,7 @@ chown -R splunk:splunk /opt/splunk
 
 ### Tier 1 KV Store Variations by Target Hop
 
-- **Intermediate hop to `8.2.x` (from `8.0.x` or `8.1.x`):** Migrate from `mmapv1` to `wiredTiger` before moving to `9.x`:
+- **Intermediate hop to `8.2.x` (from `8.1.x`):** Migrate from `mmapv1` to `wiredTiger` before moving to `9.x`:
   ```bash
   /opt/splunk/bin/splunk migrate kvstore-storage-engine --target-engine wiredTiger
   /opt/splunk/bin/splunk restart
