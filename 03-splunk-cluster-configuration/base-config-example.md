@@ -1,19 +1,21 @@
-# Splunk Enterprise Cluster Setup Runbook (CM + 3 Indexers + 3 SHC + 1 UF)
+# Splunk Enterprise Cluster Setup Runbook (CM + 3 Indexers + 3 SHC + 1 HF + 2 UFs)
 
 Copy-paste lab/baseline runbook for Splunk `9.x` on RHEL and RHEL derivatives. Run Splunk CLI commands as the `splunk` user (if managed by `systemd`, substitute `systemctl restart Splunkd` for `splunk restart`, or `SplunkForwarder` on the UF).
 
 ## Topology & Variables
 
-| Role | Hostname | IP |
-| :--- | :--- | :--- |
-| Cluster Manager / License Manager / Deployer / DS / MC | `splnk-cmng` | `192.168.56.14` |
-| Indexer 1 | `splnk-idx1` | `192.168.56.11` |
-| Indexer 2 | `splnk-idx2` | `192.168.56.12` |
-| Indexer 3 | `splnk-idx3` | `192.168.56.13` |
-| Search Head 1 | `splnk-sh1` | `192.168.56.21` |
-| Search Head 2 | `splnk-sh2` | `192.168.56.22` |
-| Search Head 3 | `splnk-sh3` | `192.168.56.23` |
-| Universal Forwarder 1 | `splnk-uf1` | `192.168.56.31` |
+| Role | Hostname | IP | Data Route |
+| :--- | :--- | :--- | :--- |
+| Cluster Manager / License Manager / Deployer / DS / MC | `splnk-cmng` | `192.168.56.14` | Management |
+| Indexer 1 | `splnk-idx1` | `192.168.56.11` | Receives on `9997/tcp` |
+| Indexer 2 | `splnk-idx2` | `192.168.56.12` | Receives on `9997/tcp` |
+| Indexer 3 | `splnk-idx3` | `192.168.56.13` | Receives on `9997/tcp` |
+| Search Head 1 | `splnk-sh1` | `192.168.56.21` | Searches indexers |
+| Search Head 2 | `splnk-sh2` | `192.168.56.22` | Searches indexers |
+| Search Head 3 | `splnk-sh3` | `192.168.56.23` | Searches indexers |
+| Heavy Forwarder 1 | `splnk-hf1` | `192.168.56.30` | Receives on `9997/tcp`, forwards via Indexer Discovery |
+| Universal Forwarder 1 | `splnk-uf1` | `192.168.56.31` | Direct to indexers via Indexer Discovery |
+| Universal Forwarder 2 | `splnk-uf2` | `192.168.56.32` | Routed through `splnk-hf1` (`192.168.56.30:9997`) |
 
 - **Admin credentials:** `admin` / `passw0rd`
 - **Indexer Cluster label:** `idx_label`
@@ -117,7 +119,7 @@ EOF
 
 ### 4.2 Initialize Each SHC Member & Connect to Indexer Cluster
 
-Run on each Search Head using its own IP (`192.168.56.21`, `192.168.56.22`, or `192.168.56.23`):
+Run on each Search Head using its own IP (`192.168.56.21`, `192.168.56.22`, `192.168.56.23`):
 
 ```bash
 cat <<EOF >> /opt/splunk/etc/system/local/server.conf
@@ -153,14 +155,14 @@ EOF
 /opt/splunk/bin/splunk show shcluster-status --verbose -auth admin:passw0rd
 ```
 
-## 5. Deployment Server & Universal Forwarder (`splnk-cmng` + `splnk-uf1`)
+## 5. Deployment Server, Heavy Forwarder & Universal Forwarders (`splnk-cmng` + `splnk-hf1` + `splnk-uf1` + `splnk-uf2`)
 
-### 5.1 Create & Map UF Apps on Deployment Server (`splnk-cmng`)
+### 5.1 Create & Map Forwarder Apps on Deployment Server (`splnk-cmng`)
 
 ```bash
-# 1. App for Indexer Discovery outputs
-mkdir -p /opt/splunk/etc/deployment-apps/base_uf_outputs/local
-cat <<'EOF' > /opt/splunk/etc/deployment-apps/base_uf_outputs/local/outputs.conf
+# 1. Outputs app sending directly to indexers via Indexer Discovery (used by splnk-hf1 and splnk-uf1)
+mkdir -p /opt/splunk/etc/deployment-apps/base_forwarder_outputs/local
+cat <<'EOF' > /opt/splunk/etc/deployment-apps/base_forwarder_outputs/local/outputs.conf
 [indexer_discovery:idx_cluster]
 pass4SymmKey = secret
 manager_uri = https://192.168.56.14:8089
@@ -171,9 +173,21 @@ useACK = true
 
 [tcpout]
 defaultGroup = idx_group
+indexAndForward = false
 EOF
 
-# 2. App for Linux syslog monitoring into my_index
+# 2. Outputs app routing through Heavy Forwarder splnk-hf1 (used by splnk-uf2)
+mkdir -p /opt/splunk/etc/deployment-apps/uf_via_hf_outputs/local
+cat <<'EOF' > /opt/splunk/etc/deployment-apps/uf_via_hf_outputs/local/outputs.conf
+[tcpout:hf_group]
+server = 192.168.56.30:9997
+useACK = true
+
+[tcpout]
+defaultGroup = hf_group
+EOF
+
+# 3. App for Linux syslog monitoring into my_index (used by splnk-uf1 and splnk-uf2)
 mkdir -p /opt/splunk/etc/deployment-apps/linux_syslog_inputs/local
 cat <<'EOF' > /opt/splunk/etc/deployment-apps/linux_syslog_inputs/local/inputs.conf
 [monitor:///var/log/messages]
@@ -182,23 +196,69 @@ index = my_index
 sourcetype = syslog
 EOF
 
-# 3. Map both apps to splnk-uf1 via serverclass.conf
-cat <<'EOF' > /opt/splunk/etc/system/local/serverclass.conf
-[serverClass:linux_ufs]
-whitelist.0 = splnk-uf1
+# 4. App for Heavy Forwarder receiving on 9997/tcp
+mkdir -p /opt/splunk/etc/deployment-apps/base_hf_inputs/local
+cat <<'EOF' > /opt/splunk/etc/deployment-apps/base_hf_inputs/local/inputs.conf
+[splunktcp://9997]
+disabled = 0
+EOF
 
-[serverClass:linux_ufs:app:base_uf_outputs]
+# 5. Map apps to splnk-hf1, splnk-uf1, and splnk-uf2 via serverclass.conf
+cat <<'EOF' > /opt/splunk/etc/system/local/serverclass.conf
+[serverClass:heavy_forwarders]
+whitelist.0 = splnk-hf1
+
+[serverClass:heavy_forwarders:app:base_forwarder_outputs]
 restartSplunkd = true
 
-[serverClass:linux_ufs:app:linux_syslog_inputs]
+[serverClass:heavy_forwarders:app:base_hf_inputs]
+restartSplunkd = true
+
+[serverClass:linux_ufs_direct]
+whitelist.0 = splnk-uf1
+
+[serverClass:linux_ufs_direct:app:base_forwarder_outputs]
+restartSplunkd = true
+
+[serverClass:linux_ufs_direct:app:linux_syslog_inputs]
+restartSplunkd = true
+
+[serverClass:linux_ufs_via_hf]
+whitelist.0 = splnk-uf2
+
+[serverClass:linux_ufs_via_hf:app:uf_via_hf_outputs]
+restartSplunkd = true
+
+[serverClass:linux_ufs_via_hf:app:linux_syslog_inputs]
 restartSplunkd = true
 EOF
 
-# 4. Reload Deployment Server
+# 6. Reload Deployment Server
 /opt/splunk/bin/splunk reload deploy-server -auth admin:passw0rd
 ```
 
-### 5.2 Connect `splnk-uf1` (`192.168.56.31`)
+### 5.2 Connect Heavy Forwarder `splnk-hf1` (`192.168.56.30`)
+
+Run on `splnk-hf1` (full Splunk Enterprise instance forwarding to the indexer cluster without storing local buckets):
+
+```bash
+rm -f /opt/splunk/etc/system/local/outputs.conf \
+      /opt/splunk/etc/system/local/inputs.conf
+
+cat <<'EOF' >> /opt/splunk/etc/system/local/server.conf
+[license]
+manager_uri = https://192.168.56.14:8089
+EOF
+
+cat <<'EOF' > /opt/splunk/etc/system/local/deploymentclient.conf
+[target-broker:deploymentServer]
+targetUri = 192.168.56.14:8089
+EOF
+
+/opt/splunk/bin/splunk restart
+```
+
+### 5.3 Connect Universal Forwarders `splnk-uf1` (`192.168.56.31`) & `splnk-uf2` (`192.168.56.32`)
 
 ```bash
 # Remove any local overrides so Deployment Server apps take effect cleanly
