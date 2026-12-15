@@ -1,0 +1,265 @@
+# Splunk Enterprise Cluster Setup Runbook (CM + 3 Indexers + 3 SHC + 1 UF)
+
+Copy-paste lab/baseline runbook for Splunk `9.x` on RHEL and RHEL derivatives. Run Splunk CLI commands as the `splunk` user (if managed by `systemd`, substitute `systemctl restart Splunkd` for `splunk restart`, or `SplunkForwarder` on the UF).
+
+## Topology & Variables
+
+| Role | Hostname | IP |
+| :--- | :--- | :--- |
+| Cluster Manager / License Manager / Deployer / DS / MC | `splnk-cmng` | `192.168.56.14` |
+| Indexer 1 | `splnk-idx1` | `192.168.56.11` |
+| Indexer 2 | `splnk-idx2` | `192.168.56.12` |
+| Indexer 3 | `splnk-idx3` | `192.168.56.13` |
+| Search Head 1 | `splnk-sh1` | `192.168.56.21` |
+| Search Head 2 | `splnk-sh2` | `192.168.56.22` |
+| Search Head 3 | `splnk-sh3` | `192.168.56.23` |
+| Universal Forwarder 1 | `splnk-uf1` | `192.168.56.31` |
+
+- **Admin credentials:** `admin` / `passw0rd`
+- **Indexer Cluster label:** `idx_label`
+- **Replication factor:** `replication_factor = 3`, `search_factor = 2`
+- **Search Head Cluster label:** `sh_label`
+- **Cluster / Indexer Discovery `pass4SymmKey`:** `secret` *(use distinct strong secrets in production)*
+
+## 1. Cluster Manager, License Manager & Indexer Discovery (`splnk-cmng`)
+
+```bash
+# Install Enterprise license (or place .lic in /opt/splunk/etc/licenses/enterprise/)
+/opt/splunk/bin/splunk add licenses /path/to/enterprise.lic -auth admin:passw0rd
+
+# Initialize Cluster Manager (RF=3, SF=2)
+cat <<'EOF' >> /opt/splunk/etc/system/local/server.conf
+[clustering]
+mode = manager
+replication_factor = 3
+search_factor = 2
+pass4SymmKey = secret
+cluster_label = idx_label
+EOF
+
+# Enable Indexer Discovery for forwarders
+cat <<'EOF' >> /opt/splunk/etc/system/local/inputs.conf
+[indexer_discovery]
+pass4SymmKey = secret
+EOF
+
+/opt/splunk/bin/splunk restart
+```
+
+## 2. Indexer Cluster Peers (`splnk-idx1`, `splnk-idx2`, `splnk-idx3`)
+
+Run on each indexer:
+
+```bash
+# Disable Splunk Web on indexers
+/opt/splunk/bin/splunk disable webserver -auth admin:passw0rd
+
+# Point peer to License Manager and join Indexer Cluster with replication port 9887 via server.conf
+cat <<'EOF' >> /opt/splunk/etc/system/local/server.conf
+[license]
+manager_uri = https://192.168.56.14:8089
+
+[clustering]
+mode = peer
+manager_uri = https://192.168.56.14:8089
+pass4SymmKey = secret
+
+[replication_port://9887]
+EOF
+
+/opt/splunk/bin/splunk restart
+```
+
+## 3. Base Indexer Bundle: Receiving Port & Indexes (`splnk-cmng`)
+
+Manage `9997/tcp` receiving and index definitions centrally via `manager-apps` (use `master-apps` only on legacy `8.x` deployments):
+
+```bash
+mkdir -p /opt/splunk/etc/manager-apps/base_indexes/local
+
+cat <<'EOF' > /opt/splunk/etc/manager-apps/base_indexes/local/inputs.conf
+[splunktcp://9997]
+disabled = 0
+EOF
+
+cat <<'EOF' > /opt/splunk/etc/manager-apps/base_indexes/local/indexes.conf
+[my_index]
+homePath = \$SPLUNK_DB/my_index/db
+coldPath = \$SPLUNK_DB/my_index/colddb
+thawedPath = \$SPLUNK_DB/my_index/thaweddb
+maxTotalDataSizeMB = 750000
+maxDataSize = auto_high_volume
+maxHotBuckets = 10
+repFactor = auto
+EOF
+
+# Validate and push bundle to all indexer peers
+/opt/splunk/bin/splunk validate cluster-bundle --check-restart -auth admin:passw0rd
+/opt/splunk/bin/splunk show cluster-bundle-status -auth admin:passw0rd
+/opt/splunk/bin/splunk apply cluster-bundle --answer-yes -auth admin:passw0rd
+```
+
+### Decommission an Indexer Peer (Reference)
+
+```bash
+# On the peer being removed
+/opt/splunk/bin/splunk offline --enforce-counts -auth admin:passw0rd
+
+# On splnk-cmng after peer is offline
+/opt/splunk/bin/splunk remove cluster-peers -peers <guid> -auth admin:passw0rd
+```
+
+## 4. Search Head Cluster & Deployer (`splnk-sh1`, `splnk-sh2`, `splnk-sh3`)
+
+With 3 Search Heads (`splnk-sh1`, `splnk-sh2`, `splnk-sh3`), Raft quorum is satisfied for automatic dynamic captain election.
+
+### 4.1 Configure Deployer (`splnk-cmng`)
+
+```bash
+cat <<'EOF' >> /opt/splunk/etc/system/local/server.conf
+[shclustering]
+pass4SymmKey = secret
+shcluster_label = sh_label
+EOF
+
+/opt/splunk/bin/splunk restart
+```
+
+### 4.2 Initialize Each SHC Member & Connect to Indexer Cluster
+
+Run on each Search Head using its own IP (`192.168.56.21`, `192.168.56.22`, or `192.168.56.23`):
+
+```bash
+cat <<EOF >> /opt/splunk/etc/system/local/server.conf
+[license]
+manager_uri = https://192.168.56.14:8089
+
+[clustering]
+mode = searchhead
+manager_uri = https://192.168.56.14:8089
+pass4SymmKey = secret
+
+[replication_port://8181]
+
+[shclustering]
+disabled = 0
+mgmt_uri = https://<SH IP>:8089
+conf_deploy_fetch_url = https://192.168.56.14:8089
+replication_factor = 3
+pass4SymmKey = secret
+shcluster_label = sh_label
+EOF
+
+/opt/splunk/bin/splunk restart
+```
+
+### 4.3 Bootstrap SHC Captain (`splnk-sh1`)
+
+```bash
+/opt/splunk/bin/splunk bootstrap shcluster-captain \
+  -servers_list "https://192.168.56.21:8089,https://192.168.56.22:8089,https://192.168.56.23:8089" \
+  -auth admin:passw0rd
+
+/opt/splunk/bin/splunk show shcluster-status --verbose -auth admin:passw0rd
+```
+
+## 5. Deployment Server & Universal Forwarder (`splnk-cmng` + `splnk-uf1`)
+
+### 5.1 Create & Map UF Apps on Deployment Server (`splnk-cmng`)
+
+```bash
+# 1. App for Indexer Discovery outputs
+mkdir -p /opt/splunk/etc/deployment-apps/base_uf_outputs/local
+cat <<'EOF' > /opt/splunk/etc/deployment-apps/base_uf_outputs/local/outputs.conf
+[indexer_discovery:idx_cluster]
+pass4SymmKey = secret
+manager_uri = https://192.168.56.14:8089
+
+[tcpout:idx_group]
+indexerDiscovery = idx_cluster
+useACK = true
+
+[tcpout]
+defaultGroup = idx_group
+EOF
+
+# 2. App for Linux syslog monitoring into my_index
+mkdir -p /opt/splunk/etc/deployment-apps/linux_syslog_inputs/local
+cat <<'EOF' > /opt/splunk/etc/deployment-apps/linux_syslog_inputs/local/inputs.conf
+[monitor:///var/log/messages]
+disabled = false
+index = my_index
+sourcetype = syslog
+EOF
+
+# 3. Map both apps to splnk-uf1 via serverclass.conf
+cat <<'EOF' > /opt/splunk/etc/system/local/serverclass.conf
+[serverClass:linux_ufs]
+whitelist.0 = splnk-uf1
+
+[serverClass:linux_ufs:app:base_uf_outputs]
+restartSplunkd = true
+
+[serverClass:linux_ufs:app:linux_syslog_inputs]
+restartSplunkd = true
+EOF
+
+# 4. Reload Deployment Server
+/opt/splunk/bin/splunk reload deploy-server -auth admin:passw0rd
+```
+
+### 5.2 Connect `splnk-uf1` (`192.168.56.31`)
+
+```bash
+# Remove any local overrides so Deployment Server apps take effect cleanly
+rm -f /opt/splunkforwarder/etc/system/local/outputs.conf \
+      /opt/splunkforwarder/etc/system/local/inputs.conf
+
+/opt/splunkforwarder/bin/splunk set deploy-poll 192.168.56.14:8089 -auth admin:passw0rd
+/opt/splunkforwarder/bin/splunk restart
+```
+
+## 6. Deploy SHC Apps from Deployer (`splnk-cmng`)
+
+Place apps under `/opt/splunk/etc/shcluster/apps/<app-name>/` and push to any active SHC member:
+
+```bash
+/opt/splunk/bin/splunk apply shcluster-bundle \
+  --answer-yes \
+  -target https://192.168.56.21:8089 \
+  -auth admin:passw0rd
+```
+
+## 7. Scale SHC: Add or Remove a Member (Reference)
+
+### Add `splnk-sh4` (`192.168.56.24`)
+
+```bash
+# On splnk-sh4: license, join indexer cluster as searchhead, init SHC, and restart
+/opt/splunk/bin/splunk edit licenser-localslave -manager_uri https://192.168.56.14:8089 -auth admin:passw0rd
+/opt/splunk/bin/splunk edit cluster-config -mode searchhead -manager_uri https://192.168.56.14:8089 -secret secret -auth admin:passw0rd
+/opt/splunk/bin/splunk init shcluster-config \
+  -mgmt_uri https://192.168.56.24:8089 \
+  -conf_deploy_fetch_url https://192.168.56.14:8089 \
+  -replication_port 8181 \
+  -replication_factor 3 \
+  -secret secret \
+  -shcluster_label sh_label \
+  -auth admin:passw0rd
+/opt/splunk/bin/splunk restart
+
+# Join from splnk-sh4 referencing any existing member
+/opt/splunk/bin/splunk add shcluster-member \
+  -current_member_uri https://192.168.56.21:8089 \
+  -auth admin:passw0rd
+```
+
+### Remove & Decommission a Member
+
+```bash
+# Run on the member being removed (or pass -mgmt_uri https://<ip>:8089 from another member)
+/opt/splunk/bin/splunk remove shcluster-member -auth admin:passw0rd
+/opt/splunk/bin/splunk disable shcluster-config -auth admin:passw0rd
+/opt/splunk/bin/splunk stop
+/opt/splunk/bin/splunk clean kvstore --cluster
+```
