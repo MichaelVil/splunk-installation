@@ -13,6 +13,7 @@ Copy-paste lab/baseline runbook for Splunk `9.x` on RHEL and RHEL derivatives. R
 | Search Head 1 | `splnk-sh1` | `192.168.56.21` |
 | Search Head 2 | `splnk-sh2` | `192.168.56.22` |
 | Search Head 3 | `splnk-sh3` | `192.168.56.23` |
+| Search Head 4 | `splnk-sh4` | `192.168.56.24` |
 | Universal Forwarder 1 | `splnk-uf1` | `192.168.56.31` |
 
 - **Admin credentials:** `admin` / `passw0rd`
@@ -228,10 +229,7 @@ EOF
 Place apps under `/opt/splunk/etc/shcluster/apps/<app-name>/` and push to any active SHC member:
 
 ```bash
-/opt/splunk/bin/splunk apply shcluster-bundle \
-  --answer-yes \
-  -target https://192.168.56.21:8089 \
-  -auth admin:passw0rd
+/opt/splunk/bin/splunk apply shcluster-bundle --answer-yes -target https://192.168.56.21:8089 -auth admin:passw0rd
 ```
 
 ## 7. Scale SHC: Add or Remove a Member (Reference)
@@ -240,22 +238,30 @@ Place apps under `/opt/splunk/etc/shcluster/apps/<app-name>/` and push to any ac
 
 ```bash
 # On splnk-sh4: license, join indexer cluster as searchhead, init SHC, and restart
-/opt/splunk/bin/splunk edit licenser-localslave -manager_uri https://192.168.56.14:8089 -auth admin:passw0rd
-/opt/splunk/bin/splunk edit cluster-config -mode searchhead -manager_uri https://192.168.56.14:8089 -secret secret -auth admin:passw0rd
-/opt/splunk/bin/splunk init shcluster-config \
-  -mgmt_uri https://192.168.56.24:8089 \
-  -conf_deploy_fetch_url https://192.168.56.14:8089 \
-  -replication_port 8181 \
-  -replication_factor 3 \
-  -secret secret \
-  -shcluster_label sh_label \
-  -auth admin:passw0rd
+cat <<'EOF' >> /opt/splunk/etc/system/local/server.conf
+[license]
+manager_uri = https://192.168.56.14:8089
+
+[clustering]
+mode = searchhead
+manager_uri = https://192.168.56.14:8089
+pass4SymmKey = secret
+
+[replication_port://8181]
+
+[shclustering]
+disabled = 0
+mgmt_uri = https://192.168.56.24:8089
+conf_deploy_fetch_url = https://192.168.56.14:8089
+replication_factor = 3
+pass4SymmKey = secret
+shcluster_label = sh_label
+EOF
+
 /opt/splunk/bin/splunk restart
 
 # Join from splnk-sh4 referencing any existing member
-/opt/splunk/bin/splunk add shcluster-member \
-  -current_member_uri https://192.168.56.21:8089 \
-  -auth admin:passw0rd
+/opt/splunk/bin/splunk add shcluster-member -current_member_uri https://192.168.56.21:8089 -auth admin:passw0rd
 ```
 
 ### Remove & Decommission a Member
