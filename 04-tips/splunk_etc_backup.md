@@ -30,10 +30,77 @@ Edit the top section of `splunk_etc_backup.sh` to match your environment:
 
 ## Installation & Setup
 
-### 1. Install the Script
-Place the script in `/usr/local/sbin/` and restrict permissions to `root`:
+### 1. Place and Secure the Script
+Store the script in `/usr/local/sbin/` and make it executable only by `root`:
 
 ```bash
 sudo mv splunk_etc_backup.sh /usr/local/sbin/splunk_etc_backup.sh
 sudo chown root:root /usr/local/sbin/splunk_etc_backup.sh
 sudo chmod 750 /usr/local/sbin/splunk_etc_backup.sh
+```
+
+Ensure your target backup directory or mount point exists:
+
+```bash
+sudo mkdir -p /SplunkBackup
+```
+
+### 2. Test the Script Manually
+Run the script once manually and check the log output and backup destination to verify permissions and paths before scheduling:
+
+```bash
+sudo /usr/local/sbin/splunk_etc_backup.sh
+cat /opt/splunk/var/log/backup.log
+ls -lh /SplunkBackup/
+```
+
+### 3. Add the Cron Job
+Open `root`'s crontab editor:
+
+```bash
+sudo crontab -e
+```
+
+Add the following line to run the backup **daily at 2:00 AM**:
+
+```cron
+# Daily Splunk /etc configuration backup at 2:00 AM
+0 2 * * * /usr/local/sbin/splunk_etc_backup.sh
+```
+
+### 4. Verify the Cron Entry
+Confirm the schedule is saved and active:
+
+```bash
+sudo crontab -l
+```
+
+### 5. Configure Log Rotation (Optional)
+Create `/etc/logrotate.d/splunk-backup` to prevent `backup.log` from growing indefinitely:
+
+```text
+/opt/splunk/var/log/backup.log {
+    monthly
+    create 0664 splunk splunk
+    minsize 1M
+    rotate 1
+}
+```
+
+## Restoring from a Backup
+
+To restore configurations from an archive:
+
+1. Stop Splunk:
+   ```bash
+   sudo /opt/splunk/bin/splunk stop
+   ```
+2. Extract the archive back to `/opt/splunk`:
+   ```bash
+   sudo tar -xzf /SplunkBackup/<hostname>_YYYY-MM-DD.tar.gz -C /opt/splunk/
+   ```
+3. Ensure proper ownership and start Splunk:
+   ```bash
+   sudo chown -R splunk:splunk /opt/splunk/etc
+   sudo /opt/splunk/bin/splunk start
+   ```
