@@ -30,7 +30,7 @@ XML
   </row>
 </dashboard>
 
---Javascript
+JS
 
 require([
     "jquery",
