@@ -1,0 +1,85 @@
+XML
+
+<form version="1.1" theme="light">
+  <label>Show Hide Panels</label>
+  <search id="base">
+    <query>
+      index=_*|stats count by source,index,sourcetype
+    </query>
+    <earliest>$time.earliest$</earliest>
+    <latest>$time.latest$</latest>
+  </search>
+  <fieldset submitButton="false">
+    <input type="time" token="time">
+      <label></label>
+      <default>
+        <earliest>-15m</earliest>
+        <latest>now</latest>
+      </default>
+    </input>
+    <input type="radio" token="nodata">
+      <label>Simulate "No Data"</label>
+      <choice value="randomstring">Yes</choice>
+      <choice value="*">No</choice>
+      <default>*</default>
+      <initialValue>*</initialValue>
+    </input>
+  </fieldset>
+  <row rejects="$panel1$,$panel2$,$panel3$">
+    <panel>
+      <html>
+      <p align="center">No results Found!</p>
+    </html>
+    </panel>
+  </row>
+  <row>
+    <panel depends="$panel1$">
+      <table>
+        <search base="base">
+          <query>fields index,count|search index=$nodata$</query>
+          <done>
+            <condition match="'job.resultCount' &gt; 0">
+              <set token="panel1"></set>
+            </condition>
+            <condition>
+              <unset token="panel1"></unset>
+            </condition>
+          </done>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+    <panel depends="$panel2$">
+      <table>
+        <search base="base">
+          <query>fields source,count|search source=$nodata$</query>
+          <done>
+            <condition match="'job.resultCount' &gt; 0">
+              <set token="panel2"></set>
+            </condition>
+            <condition>
+              <unset token="panel2"></unset>
+            </condition>
+          </done>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+    <panel depends="$panel3$">
+      <table>
+        <search base="base">
+          <query>fields sourcetype,count|search sourcetype=$nodata$</query>
+          <done>
+            <condition match="'job.resultCount' &gt; 0">
+              <set token="panel3"></set>
+            </condition>
+            <condition>
+              <unset token="panel3"></unset>
+            </condition>
+          </done>
+        </search>
+        <option name="drilldown">none</option>
+      </table>
+    </panel>
+  </row>
+</form>
