@@ -1,0 +1,48 @@
+XML
+
+<dashboard version="1.1" script="refresh.js" theme="light">
+  <label>Refresh Button</label>
+  <fieldset submitButton="false" autoRun="true">
+    <html>
+       <style>
+         div.fieldset.dashboard-form-globalfieldset div.dashboard-element.html.dashboard-element-html {
+           display: inline-block;
+         }
+       </style>
+       <a id="refresh_btn" href="#" class="btn btn-primary">Refresh</a>
+     </html>
+  </fieldset>
+  <row>
+    <panel>
+      <table>
+        <search id="internal_search">
+          <query>index=_internal 
+| stats count by sourcetype
+| sort 0 -count</query>
+          <earliest>-24h@h</earliest>
+          <latest>now</latest>
+          <sampleRatio>1</sampleRatio>
+        </search>
+        <option name="drilldown">cell</option>
+        <option name="refresh.display">progressbar</option>
+      </table>
+    </panel>
+  </row>
+</dashboard>
+
+--Javascript
+
+require([
+    "jquery",
+    "splunkjs/mvc",
+    "splunkjs/mvc/simplexml/ready!"
+], function($, mvc) {
+    $("#refresh_btn").on("click", function(e) {
+        e.preventDefault();
+        // Re-run specific search by ID, or loop through all searches
+        var search = mvc.Components.get("internal_search");
+        if (search) {
+            search.startSearch();
+        }
+    });
+});
